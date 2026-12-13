@@ -37,5 +37,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
-          gh release create "probe-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" PA02-Toolbox.apk SHA256SUMS certificate.txt --target "$GITHUB_SHA" --prerelease --title "PA02 Toolbox · $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "只读探测 · 尚未实机验证。每次构建使用一次性签名，换版前请先导出报告并卸载旧版。"
+          gh release create "probe-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" PA02-Toolbox.apk SHA256SUMS certificate.txt --target "$GITHUB_SHA" --prerelease --title "PA02 Toolbox · $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "实验版 · 含手动 ADFU 重启。PA02 退出方式未确认，可能长时间无法开机。不会自动切换。每次构建使用一次性签名，换版前请先导出报告并卸载旧版。"
 

@@ -8,6 +8,7 @@ import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.content.Context;
 import java.nio.*;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.*;
@@ -110,9 +111,10 @@ final class Probe {
 
     private int transfer(UsbEndpoint ep, byte[] data) {
         boolean in=ep.getDirection()==UsbConstants.USB_DIR_IN;
-        if (!in) line("OUT 02 CBW\n"+hex(data,data.length));
+        String endpoint=String.format(Locale.US,"%s %02X",in?"IN":"OUT",ep.getAddress());
+        if (!in) line(endpoint+" CBW\n"+hex(data,data.length));
         int n=connection.bulkTransfer(ep,data,data.length,3000);
-        line((in?"IN 81":"OUT 02")+" n="+n+"/"+data.length+(in?"\n"+hex(data,n):""));
+        line(endpoint+" n="+n+"/"+data.length+(in?"\n"+hex(data,n):""));
         return n;
     }
 
@@ -235,5 +237,117 @@ final class Probe {
             result+="\n"+desc;
         }
         return result;
+    }
+    // actions_dump.c adfu_reboot/adfu_info. No arbitrary CDB or data-out phase.
+    private enum Request {
+        SIGNATURE(11,3), REBOOT(2,4), INFO(18,0);
+        final int length, token;
+        Request(int n,int t) { length=n; token=t; }
+    }
+
+    private byte[] exchange(UsbEndpoint in, UsbEndpoint out, Request r) throws IOException {
+        line("Actions "+r.name());
+        ByteBuffer cbw=ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
+        cbw.putInt(0x43425355).putInt(r.token).putInt(r.length);
+        cbw.put((byte)0x80).put((byte)0).put((byte)16);
+        if (r==Request.REBOOT) cbw.put((byte)0xcb).put((byte)0x21);
+        else cbw.put((byte)0xcc);
+        cbw.put(22,(byte)r.length);
+        if (transfer(out,cbw.array())!=31) throw new IOException("CBW 传输失败");
+        byte[] reply=new byte[r.length], status=new byte[13];
+        if (transfer(in,reply)!=r.length) throw new IOException("返回长度异常或设备已断开");
+        if (transfer(in,status)!=13) throw new IOException("未收到完整 CSW");
+        ByteBuffer b=ByteBuffer.wrap(status).order(ByteOrder.LITTLE_ENDIAN);
+        if (b.getInt()!=0x53425355 || b.getInt()!=r.token || b.getInt()!=0 || b.get()!=0)
+            throw new IOException("CSW 校验失败");
+        return reply;
+    }
+
+    private void checkNormal(Context ctx) throws IOException {
+        UsbManager m=ctx.getSystemService(UsbManager.class);
+        UsbDevice now=m.getDeviceList().get(device.getDeviceName());
+        if (now==null || m.getDeviceList().size()!=1 || match(now)==null ||
+            !m.hasPermission(now) || !volumesIdle(ctx))
+            throw new IOException("连接变化、存在其他 USB 设备或存储卷未安全弹出");
+    }
+
+    boolean attempted;
+    String enter(Context ctx) throws IOException {
+        UsbInterface f=match(device);
+        if (f==null || Build.VERSION.SDK_INT<24 ||
+            !"ACTIONS".equals(device.getManufacturerName()) ||
+            !"HS USB FlashDisk".equals(device.getProductName()) ||
+            !"1.00".equals(device.getVersion()))
+            throw new IOException("普通模式设备特征不匹配");
+        checkNormal(ctx);
+        SystemClock.sleep(1200);
+        checkNormal(ctx);
+        boolean ok=connection.claimInterface(f,false);
+        line("claimInterface(false)="+ok);
+        if (!ok) {
+            checkNormal(ctx);
+            if (!connection.claimInterface(f,true)) throw new IOException("临时接管失败");
+            line("claimInterface(true)=true");
+        }
+        try {
+            int i=f.getEndpoint(0).getAddress()==0x81?0:1;
+            UsbEndpoint in=f.getEndpoint(i), out=f.getEndpoint(1-i);
+            byte[] id=command(in,out,0,false);
+            if (!Arrays.equals(Arrays.copyOfRange(id,8,36),
+                    "ACTIONS USB DISK FOB 2.00\00000".getBytes(StandardCharsets.US_ASCII)) || id[0]!=0)
+                throw new IOException("与 PA02 实测 INQUIRY 不一致");
+            // Only proceed on the known internal LUN 0 geometry.
+            // Reuse the standard capacity command, so the next BOT tags advance by one.
+            byte[] cap=command(in,out,0,true);
+            if (!Arrays.equals(cap,new byte[]{1,(byte)0xf1,(byte)0xbf,(byte)0xff,0,0,4,0}))
+                throw new IOException("机身容量与本机记录不符");
+            byte[] signature=exchange(in,out,Request.SIGNATURE);
+            if (!Arrays.equals(signature,"ACTIONSUSBD".getBytes(StandardCharsets.US_ASCII)))
+                throw new IOException("ACTIONSUSBD 握手不匹配");
+            checkNormal(ctx);
+            if (!(ctx instanceof Main) || !((Main)ctx).foreground)
+                throw new IOException("应用已离开前台");
+            synchronized (Probe.class) {
+                android.content.SharedPreferences prefs=ctx.getSharedPreferences("probe",0);
+                if (prefs.getBoolean("attempt",false) ||
+                    !prefs.edit().putBoolean("attempt",true)
+                        .putString("trace",log.toString()+"准备切换，尚未确认结果").commit())
+                    throw new IOException("已尝试或无法保存单次尝试标记");
+            }
+            attempted=true;
+            byte[] ack=exchange(in,out,Request.REBOOT);
+            if (!Arrays.equals(ack,new byte[]{-1,0})) throw new IOException("重启响应异常");
+            return "收到重启应答，等待 USB 重新枚举";
+        } finally {
+            line("releaseInterface="+connection.releaseInterface(f));
+        }
+    }
+
+    String chipInfo() throws IOException {
+        if (device.getVendorId()!=0x10d6 || device.getProductId()!=0x10d6 ||
+            device.getConfigurationCount()!=1 || device.getInterfaceCount()!=1)
+            throw new IOException("不是预期的 ADFU 接口");
+        UsbInterface f=device.getInterface(0);
+        UsbEndpoint in=null, out=null;
+        if (f.getId()!=0 || f.getAlternateSetting()!=0 || f.getEndpointCount()!=2)
+            throw new IOException("ADFU 接口布局未知");
+        for (int i=0;i<2;i++) {
+            UsbEndpoint e=f.getEndpoint(i);
+            if (e.getType()!=UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+            if (e.getDirection()==UsbConstants.USB_DIR_IN) in=e;
+            else out=e;
+        }
+        if (in==null || out==null || !connection.claimInterface(f,false))
+            throw new IOException("ADFU 无法独占或端点不匹配，未强制接管");
+        try {
+            byte[] data=exchange(in,out,Request.INFO);
+            if (!Arrays.equals(Arrays.copyOf(data,7),new byte[]{0,'C','A','D','F','U','D'}))
+                throw new IOException("未匹配 CADFUD，不能判定型号");
+            int chip=((data[7]&255)<<8)|(data[8]&255);
+            String guess=chip==0x10d6?"ATJ2127":chip==0x3051?"ATJ2157":"未知";
+            return String.format(Locale.US,"CADFUD · %04X · 上游推测 %s，待交叉验证",chip,guess);
+        } finally {
+            line("releaseInterface="+connection.releaseInterface(f));
+        }
     }
 }
