@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/classes"
 aapt2 compile --dir res -o "$tmp/res.zip"
 aapt2 link -I "$jar" --manifest AndroidManifest.xml -o "$tmp/app.apk" "$tmp/res.zip"
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar" -d "$tmp/classes" src/top/jdyc/pa02/*.java
+javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$tmp/classes" src/top/jdyc/pa02/*.java
 d8 --min-api 23 --lib "$jar" --output "$tmp" "$tmp"/classes/top/jdyc/pa02/*.class
 (cd "$tmp" && zip -q app.apk classes.dex)
 zipalign -f 4 "$tmp/app.apk" "$tmp/aligned.apk"
