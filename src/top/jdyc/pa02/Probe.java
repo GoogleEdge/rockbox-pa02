@@ -136,7 +136,7 @@ final class Probe {
         return primary && idle;
     }
 
-    String inquiry(Context ctx,boolean takeover) {
+    String inquiry(Context ctx,boolean takeover,boolean layout) {
         UsbInterface f=match(device);
         if (f==null) return "接口不匹配，禁止 Bulk";
         boolean claimed=connection.claimInterface(f,false);
@@ -158,29 +158,82 @@ final class Probe {
         try {
             int i=f.getEndpoint(0).getAddress()==0x81?0:1;
             UsbEndpoint in=f.getEndpoint(i), out=f.getEndpoint(1-i);
-            // actions_dump.c inquiry: LUN 0, six-byte CDB, 36 bytes IN.
-            ByteBuffer cbw=ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
-            cbw.putInt(0x43425355).putInt(1).putInt(36);
-            cbw.put(new byte[]{(byte)0x80,0,6,0x12,0,0,0,36,0});
-            if (transfer(out,cbw.array())!=31) return "CBW 发送失败";
-            byte[] data=new byte[36], status=new byte[13];
-            int n=transfer(in,data);
-            if (n<0) return "读取数据失败或超时";
-            if (n==13 && ByteBuffer.wrap(data).getInt()==0x55534253) return "设备直接返回 CSW，缺少数据";
-            if (transfer(in,status)!=13) return "CSW 缺失或长度错误";
-            ByteBuffer csw=ByteBuffer.wrap(status).order(ByteOrder.LITTLE_ENDIAN);
-            if (csw.getInt()!=0x53425355 || csw.getInt()!=1 || csw.getInt()!=0 ||
-                csw.get()!=0 || n!=36 || (data[4]&255)<31) return "INQUIRY 数据或状态校验失败";
-            String fields="";
-            for (int[] field:new int[][]{{8,8},{16,16},{32,4}}) {
-                String value=new String(data,field[0],field[1],StandardCharsets.US_ASCII)
-                    .replaceAll("[^ -~]"," ").trim();
-                identify(value);
-                fields+=" / "+value;
-            }
-            return "INQUIRY 成功 · 厂商 / 产品 / 修订版\n"+fields.substring(3);
+            if (layout) return storageLayout(in,out,f);
+            return "INQUIRY 成功 · 厂商 / 产品 / 修订版\n"+identity(command(in,out,0,false));
+        } catch (java.io.IOException e) {
+            return "探测已停止 · "+e.getMessage()+"，请保留通信记录";
         } finally {
             line("releaseInterface="+connection.releaseInterface(f));
         }
+    }
+    private int tag;
+    private byte[] command(UsbEndpoint in,UsbEndpoint out,int lun,boolean capacity)
+            throws java.io.IOException {
+        if (lun<0 || lun>1) throw new java.io.IOException("LUN 超出范围");
+        int length=capacity?8:36;
+        line("LUN "+lun+(capacity?" READ CAPACITY(10)":" INQUIRY"));
+        ByteBuffer cbw=ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
+        cbw.putInt(0x43425355).putInt(++tag).putInt(length);
+        cbw.put((byte)0x80).put((byte)lun);
+        // Fixed CDBs only. Padding in the 16-byte command field stays zero.
+        if (capacity) cbw.put((byte)10).put((byte)0x25);
+        else cbw.put(new byte[]{6,0x12,0,0,0,36,0});
+        if (transfer(out,cbw.array())!=31) throw new java.io.IOException("CBW 发送失败");
+        // Allow a device to return a 13-byte failure CSW without a data phase.
+        byte[] data=new byte[Math.max(13,length)], status=new byte[13];
+        int n=transfer(in,data);
+        if (n<0) throw new java.io.IOException("数据读取失败或超时");
+        if (n==13 && ByteBuffer.wrap(data).getInt()==0x55534253)
+            throw new java.io.IOException("设备直接返回 CSW，缺少数据");
+        if (transfer(in,status)!=13) throw new java.io.IOException("CSW 缺失或长度错误");
+        ByteBuffer csw=ByteBuffer.wrap(status).order(ByteOrder.LITTLE_ENDIAN);
+        if (csw.getInt()!=0x53425355 || csw.getInt()!=tag || csw.getInt()!=0 ||
+            csw.get()!=0 || n!=length || (!capacity && (data[4]&255)<31))
+            throw new java.io.IOException("数据或状态校验失败");
+        return Arrays.copyOf(data,length);
+    }
+
+    private String identity(byte[] data) {
+        String fields="";
+        for (int[] field:new int[][]{{8,8},{16,16},{32,4}}) {
+            String value=new String(data,field[0],field[1],StandardCharsets.US_ASCII)
+                .replaceAll("[^ -~]"," ").trim();
+            identify(value);
+            fields+=" / "+value;
+        }
+        return fields.substring(3);
+    }
+
+    private String storageLayout(UsbEndpoint in,UsbEndpoint out,UsbInterface f)
+            throws java.io.IOException {
+        // USB Mass Storage Bulk-Only Transport, section 3.2.
+        byte[] response=new byte[1];
+        int n=connection.controlTransfer(0xa1,0xfe,0,f.getId(),response,1,2000);
+        line("GET_MAX_LUN A1 FE 0000 0000 0001 n="+n+" "+hex(response,n));
+        int last=response[0]&255;
+        if (n!=1 || last>15) return "未取得有效最大 LUN，未继续探测";
+        String result="设备报告 "+(last+1)+" 个逻辑单元"+(last>1?"（仅探测前两个）":"");
+        line(result);
+        boolean[] disk=new boolean[2];
+        for (int lun=0;lun<=Math.min(1,last);lun++) {
+            byte[] data=command(in,out,lun,false);
+            disk[lun]=data[0]==0;
+            String desc="LUN "+lun+" · "+identity(data)+(disk[lun]?"":" · 非在线磁盘，跳过容量");
+            line(desc);
+            result+="\n"+desc;
+        }
+        for (int lun=0;lun<=Math.min(1,last);lun++) {
+            if (!disk[lun]) continue;
+            ByteBuffer data=ByteBuffer.wrap(command(in,out,lun,true)).order(ByteOrder.BIG_ENDIAN);
+            long end=data.getInt()&0xffffffffL;
+            long block=data.getInt()&0xffffffffL;
+            if (end==0xffffffffL || block<512 || block>65536 || (block&(block-1))!=0)
+                throw new java.io.IOException("容量超出支持范围或块大小异常");
+            long bytes=(end+1)*block;
+            String desc=String.format(Locale.US,"LUN %d · %.3f GB · %d B × %d",lun,bytes/1e9,block,end+1);
+            line(desc+" = "+bytes+" bytes");
+            result+="\n"+desc;
+        }
+        return result;
     }
 }

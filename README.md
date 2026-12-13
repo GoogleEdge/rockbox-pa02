@@ -1,6 +1,6 @@
 # PA02 Toolbox
 
-酷狗 PA02 的 Android USB 只读诊断工具。**0.1.0 在 Android 12 实机读到了描述符，普通接口申请失败。0.1.1 临时接管尚未实机验证。** 目前没有可安装到播放器的 Rockbox 固件。
+酷狗 PA02 的 Android USB 只读诊断工具。**0.1.0 在 Android 12 实机读到了描述符，普通接口申请失败。0.1.1 在同一台 PA02 上已验证临时接管及 LUN 0 INQUIRY。0.1.2 的存储探测尚未实机验证。** 目前没有可安装到播放器的 Rockbox 固件。
 
 ## 在手机上使用
 
@@ -13,7 +13,7 @@
 
 - 仅将 10D6:1101 标记为候选。要求设备类 00、唯一配置 1、唯一接口 0 / alt 0、08/05/50、两个 512 字节 Bulk 端点 81 和 02。其他情况不发 Bulk。疑似 10D6:10D6 只显示提示。
 - 输出 Android getRawDescriptors() 返回的完整字节流及配置摘要。另读语言表与厂商、产品、配置和接口字符串（最多八种语言）。跳过序列号字符串。操作系统可能过滤描述符，未枚举 BOS 等可选描述符。
-- 默认仅用 claimInterface(false)。兼容按钮在普通申请失败、用户确认弹出、两次检查安卓可见的外置卷均无活动后，才尝试一次 claimInterface(true)，可能临时分离内核驱动。需要 Android 7+。系统卷列表不能证明所有写入已完成，手机中的其他 SD 卡也可能使检查拒绝接管。唯一 Bulk OUT 是 31 字节 BOT CBW，tag 1，LUN 0，数据方向 IN，CDB 为 12 00 00 00 24 00。接收 36 字节和 13 字节 CSW，核验签名、tag、剩余长度与状态。无重试、复位、扇区访问、厂商指令或自定义命令入口。
+- 默认仅用 claimInterface(false)。兼容按钮在普通申请失败、用户确认弹出、两次检查安卓可见的外置卷均无活动后，才尝试一次 claimInterface(true)，可能临时分离内核驱动。需要 Android 7+。系统卷列表不能证明所有写入已完成，手机中的其他 SD 卡也可能使检查拒绝接管。普通查询唯一 Bulk OUT 是 31 字节 BOT CBW，tag 1，LUN 0，数据方向 IN，CDB 为 12 00 00 00 24 00。接收 36 字节和 13 字节 CSW，核验签名、tag、剩余长度与状态。无重试、复位、扇区访问、厂商指令或自定义命令入口。
 - 只把明确出现的 ATJ 型号字符串列作线索。共享 USB ID、产品字符串及容量均不足以确认芯片。应用无法控制安卓挂载卷时系统自身的文件操作。
 - 32 GB 是存储容量。主控、RAM、屏幕、按键控制器、音频电路、恢复方法与双启动可行性均待确认。
 
@@ -33,3 +33,9 @@
 ## 构建
 
 JDK 17、Android SDK Platform 35、Build Tools 35.0.0、zip。设置 ANDROID_HOME，运行 bash build.sh。输出在 out/，含 APK、SHA256SUMS 和签名验证记录。临时私钥随构建结束删除。
+
+### 0.1.2 可选存储探测
+
+安全弹出所有 ACTIONS 卷后，按「弹出后探测存储」。兼容接管沿用 0.1.1 的检查。根据 [USB BOT §3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf) 查询最大 LUN，仅对实际报告的前两个逻辑单元发出 INQUIRY，对在线直接访问设备执行 [READ CAPACITY(10)](https://github.com/torvalds/linux/blob/master/drivers/scsi/sd.c)（25h，8 字节响应）。校验失败即停止，不复位。容量是 USB 公开的逻辑容量，不能据此确定物理介质、RAM、固件位置或芯片。若未取得合法最大 LUN，不猜测单元数量。
+
+PA02 的 INQUIRY 厂商为 ACTIONS，产品为 USB DISK FOB 2.0，修订字段为 30 00 30 30。[另一台 ATJ2157 播放器](https://github.com/zanzipanzi/atj2157-player-toolkit/blob/main/docs/technical-notes.md) 同样使用此产品字符串。禁止以它作为 CPU 架构判断依据。
