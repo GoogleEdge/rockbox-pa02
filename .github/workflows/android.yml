@@ -1,0 +1,37 @@
+name: PA02 Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/**', 'res/**', 'AndroidManifest.xml', 'build.sh']
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile, sign and verify
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PA02-Toolbox
+          path: |
+            out/PA02-Toolbox.apk
+            out/SHA256SUMS
+            out/certificate.txt
+      - name: Publish installable build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          gh release create "probe-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" PA02-Toolbox.apk SHA256SUMS certificate.txt --target "$GITHUB_SHA" --prerelease --title "PA02 Toolbox · $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "只读探测 · 尚未实机验证。每次构建使用一次性签名，换版前请先导出报告并卸载旧版。"
