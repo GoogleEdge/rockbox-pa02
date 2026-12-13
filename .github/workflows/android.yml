@@ -35,3 +35,4 @@ jobs:
         run: |
           cd out
           gh release create "probe-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" PA02-Toolbox.apk SHA256SUMS certificate.txt --target "$GITHUB_SHA" --prerelease --title "PA02 Toolbox · $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "只读探测 · 尚未实机验证。每次构建使用一次性签名，换版前请先导出报告并卸载旧版。"
+
