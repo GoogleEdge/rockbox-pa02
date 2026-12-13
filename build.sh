@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Requires Android SDK Platform 35 and Build Tools 35.0.0.
 set -euo pipefail
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_HOME}}
 jar="$sdk/platforms/android-35/android.jar"
