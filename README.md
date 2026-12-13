@@ -1,0 +1,35 @@
+# PA02 Toolbox
+
+酷狗 PA02 的 Android USB 只读诊断工具。**尚未实机验证。** 目前没有可安装到播放器的 Rockbox 固件。
+
+## 在手机上使用
+
+1. 从 [预发布版本](https://github.com/GoogleEdge/rockbox-pa02/releases) 下载 PA02-Toolbox.apk，安装在支持 USB Host 的 Android 6.0 或更新系统。各次构建的签名不同，更新前请导出报告并卸载旧版。
+2. 打开正常开机的 PA02，通过 OTG 连接。允许 USB 访问。应用会自动获取描述符，未响应时点「重新识别并读取描述符」。
+3. 先结束文件传输。确定连接的是 PA02 后点击「只读查询」，确认一次。若提示接口占用，尝试在系统中安全弹出对应的存储卷。如果设备随之消失，保留已有报告即可。不要强行接管、格式化或进入升级模式。
+4. 查看结果，安全移除播放器后将 TXT 导出到手机本地。分享前检查报告中的 USB 标识和字符串。无需 Root，无网络权限，不会自动上传。
+
+### 探测范围
+
+- 仅将 10D6:1101 标记为候选。要求设备类 00、唯一配置 1、唯一接口 0 / alt 0、08/05/50、两个 512 字节 Bulk 端点 81 和 02。其他情况不发 Bulk。疑似 10D6:10D6 只显示提示。
+- 输出 Android getRawDescriptors() 返回的完整字节流及配置摘要。另读语言表与厂商、产品、配置和接口字符串（最多八种语言）。跳过序列号字符串。操作系统可能过滤描述符，未枚举 BOS 等可选描述符。
+- 仅允许 claimInterface(false)。唯一 Bulk OUT 是 31 字节 BOT CBW，tag 1，LUN 0，数据方向 IN，CDB 为 12 00 00 00 24 00。接收 36 字节和 13 字节 CSW，核验签名、tag、剩余长度与状态。无重试、复位、扇区访问、厂商指令或自定义命令入口。
+- 只把明确出现的 ATJ 型号字符串列作线索。共享 USB ID、产品字符串及容量均不足以确认芯片。应用无法控制安卓挂载卷时系统自身的文件操作。
+- 32 GB 是存储容量。主控、RAM、屏幕、按键控制器、音频电路、恢复方法与双启动可行性均待确认。
+
+## 上游证据
+
+| 查阅版本 | 可用于本项目的结论 |
+| --- | --- |
+| [ilyakurdyukov/actions_flash](https://github.com/ilyakurdyukov/actions_flash/blob/aad4d7cccf71affffb7d9b33e5b33bb6901f2167/actions_dump.c#L1081-L1104) | 普通存储模式 inquiry 的封包依据。README 记载部分设备断开 USB 后仍停留在 ADFU，软件电源键不保证能重启。 |
+| [kilicdev/actions_flash](https://github.com/kilicdev/actions_flash/blob/007efc82eccdf40f096d33310340d1763f70f531/actions_dump.c) | inquiry 与前者一致。项目区分 2127 MIPS 与 2157 ARM，adfu_info 的型号推断属于另一模式，不能用于普通存储接口。 |
+| [nfd/atj2127decrypt](https://github.com/nfd/atj2127decrypt/blob/a4454cb205ff3f38061040394d78b0ad5b0235bd/decrypt/decrypt.c) | Clip Sport 等样本的解密及 AFI 目录提取，另有 FWIMAGE 提取代码。README 标明 MBREC 解码存在问题。 |
+| [Suber/PD196_ATJ2127](https://github.com/Suber/PD196_ATJ2127/blob/b964feb76a7890a0ee32db188689da3254b724f9/case/ap/ap_tools/menu_callback_autoupgrade_tools.c#L166-L188) | DISK_C 根目录按 Unicode 和短文件名查找 UPGRADE.HEX。[升级代码](https://github.com/Suber/PD196_ATJ2127/blob/b964feb76a7890a0ee32db188689da3254b724f9/case/ap/ap_upgrade/upgrade_firmware.c#L213) 检查 LFI 头与条目校验和。不能推断 PA02 的盘符、文件名或签名策略。 |
+| [averagenative/mechen-m30-firmware](https://github.com/averagenative/mechen-m30-firmware/blob/16eeeb41a02530fee0d1aad83023364dd13e62dd/tools/fwu_repack.py) | MECHEN_M30.HEX 使用 FWU 封装，重打包依赖原文件的加密块及会话密钥。相同 USB ID 不能说明固件通用。 |
+| [Rockbox](https://github.com/Rockbox/rockbox/blob/c144658df1eb5dbd57ae9f5fadab6c82aaa1f116/utils/atj2137/atjboottool/fwu.c#L986) | atjboottool 包含 2127 解密分支，支持分析 FWU、AFI、FW。其邻近的 ATJ213x 启动代码和 E150 的 10D6:FF96 恢复流程不能直接移植到 PA02。 |
+
+没有 PA02 原厂包，无法确认 UPGRADE.HEX、BTUPG.HEX 或其他名称。请勿放入探测文件或其他型号固件。先核实恢复退出条件、原厂备份与恢复路径，之后再评估 RAM 启动。
+
+## 构建
+
+JDK 17、Android SDK Platform 35、Build Tools 35.0.0、zip。设置 ANDROID_HOME，运行 bash build.sh。输出在 out/，含 APK、SHA256SUMS 和签名验证记录。临时私钥随构建结束删除。
