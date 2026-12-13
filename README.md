@@ -1,6 +1,6 @@
 # PA02 Toolbox
 
-酷狗 PA02 的 Android USB 只读诊断工具。**0.1.0 在 Android 12 实机读到了描述符，普通接口申请失败。0.1.1 在同一台 PA02 上已验证临时接管及 LUN 0 INQUIRY。0.1.2 的存储探测尚未实机验证。** 目前没有可安装到播放器的 Rockbox 固件。
+酷狗 PA02 的 Android USB 只读诊断工具。**0.1.0 在 Android 12 实机读到了描述符，普通接口申请失败。0.1.1 在同一台 PA02 上已验证临时接管及 LUN 0 INQUIRY。0.1.2 已在同一台 PA02 上完成双逻辑单元容量查询。** 目前没有可安装到播放器的 Rockbox 固件。
 
 ## 在手机上使用
 
@@ -39,3 +39,14 @@ JDK 17、Android SDK Platform 35、Build Tools 35.0.0、zip。设置 ANDROID_HOM
 安全弹出所有 ACTIONS 卷后，按「弹出后探测存储」。兼容接管沿用 0.1.1 的检查。根据 [USB BOT §3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf) 查询最大 LUN，仅对实际报告的前两个逻辑单元发出 INQUIRY，对在线直接访问设备执行 [READ CAPACITY(10)](https://github.com/torvalds/linux/blob/master/drivers/scsi/sd.c)（25h，8 字节响应）。校验失败即停止，不复位。容量是 USB 公开的逻辑容量，不能据此确定物理介质、RAM、固件位置或芯片。若未取得合法最大 LUN，不猜测单元数量。
 
 PA02 的 INQUIRY 厂商为 ACTIONS，产品为 USB DISK FOB 2.0，修订字段为 30 00 30 30。[另一台 ATJ2157 播放器](https://github.com/zanzipanzi/atj2157-player-toolkit/blob/main/docs/technical-notes.md) 同样使用此产品字符串。禁止以它作为 CPU 架构判断依据。
+
+### 实机记录 · 32 GB PA02 配 8 GB TF 卡
+
+GET MAX LUN 返回 01。两个 INQUIRY 和两个 READ CAPACITY(10) 的 CSW 均成功，接口正常释放。两个设备标识相同，下表依据容量推定用途。
+
+| LUN | 推定用途 | 末块 LBA | 每块字节 | 总块数 | GiB |
+| --- | --- | --- | ---: | ---: | ---: |
+| 0 | 机身用户存储 | 0x01F1BFFF | 1024 | 32,620,544 | 31.109375 |
+| 1 | TF 卡 | 0x00EE3FFF | 512 | 15,613,952 | 7.4453125 |
+
+后续解析应逐个 LUN 读取块大小，按 (末块 LBA + 1) × 块大小计算字节数。不能固定为 512 字节，也不能把机身用户存储镜像当成原厂固件备份。未验证 ADFU 退出方式。
