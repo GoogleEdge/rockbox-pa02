@@ -2,6 +2,11 @@ package top.jdyc.pa02;
 
 import android.hardware.usb.*;
 import android.os.SystemClock;
+import android.os.Build;
+import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.content.Context;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -111,11 +116,45 @@ final class Probe {
         return n;
     }
 
-    String inquiry() {
+    // A volume is not necessarily identifiable as the player. Fail closed on
+    // any other visible non-primary volume that may still have active I/O.
+    private boolean volumesIdle(Context ctx) {
+        if (Build.VERSION.SDK_INT<24) return false;
+        StorageManager sm=ctx.getSystemService(StorageManager.class);
+        if (sm==null) return false;
+        boolean primary=false, idle=true;
+        for (StorageVolume v:sm.getStorageVolumes()) {
+            String state=v.getState();
+            line("volume primary="+v.isPrimary()+" removable="+v.isRemovable()+" state="+state);
+            if (v.isPrimary() && !v.isRemovable()) {
+                primary=true;
+                continue;
+            }
+            if (!Environment.MEDIA_UNMOUNTED.equals(state) &&
+                !Environment.MEDIA_REMOVED.equals(state)) idle=false;
+        }
+        return primary && idle;
+    }
+
+    String inquiry(Context ctx,boolean takeover) {
         UsbInterface f=match(device);
         if (f==null) return "接口不匹配，禁止 Bulk";
-        if (!connection.claimInterface(f,false)) return "接口占用或被系统限制。请在安卓安全弹出播放器存储卷后重试。未强制接管。";
-        line("claimInterface(0, false) OK");
+        boolean claimed=connection.claimInterface(f,false);
+        line("claimInterface(0, false)="+claimed);
+        if (!claimed) {
+            if (!takeover) return "接口占用或受限。全部安全弹出后可选择临时接管。";
+            UsbManager manager=ctx.getSystemService(UsbManager.class);
+            for (int attempt=0;attempt<2;attempt++) {
+                if (attempt==1) SystemClock.sleep(1200);
+                if (!volumesIdle(ctx)) return "存在活动外置卷或状态不明，已取消接管。请导出日志。";
+                UsbDevice now=manager.getDeviceList().get(device.getDeviceName());
+                if (now==null || match(now)==null || !manager.hasPermission(now))
+                    return "设备或权限变化，已取消接管";
+            }
+            claimed=connection.claimInterface(f,true);
+            line("claimInterface(0, true)="+claimed);
+            if (!claimed) return "系统未允许接管，未发送 Bulk。请导出日志。";
+        }
         try {
             int i=f.getEndpoint(0).getAddress()==0x81?0:1;
             UsbEndpoint in=f.getEndpoint(i), out=f.getEndpoint(1-i);

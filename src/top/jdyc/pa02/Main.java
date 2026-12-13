@@ -18,7 +18,7 @@ public final class Main extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private UsbManager usb;
     private TextView state, info, report;
-    private Button scan, query, save;
+    private Button scan, query, compat, save;
     private boolean busy;
     private String current="", snapshot="";
     private int generation;
@@ -74,13 +74,14 @@ public final class Main extends Activity {
             return insets;
         });
         setContentView(scroll);
-        label(box,"USB  /  只读诊断     ·     0.1.0",13,0xff65ead0);
+        label(box,"USB  /  只读诊断     ·     0.1.1",13,0xff65ead0);
         label(box,"PA02 Toolbox",30,Color.WHITE).setTypeface(Typeface.DEFAULT_BOLD);
         state=label(box,"",18,0xff65ead0);
         info=label(box,"",15,0xffcddae7);
         label(box,"仅限普通存储模式 · 未经 PA02 实机验证\n不切换 ADFU，不写 Flash。请先结束文件传输。",14,0xfff5c586);
         scan=button(box,"重新识别并读取描述符",0xff344b66,v->refresh(true));
-        query=button(box,"只读查询  ·  INQUIRY",0xff007869,v->confirm());
+        query=button(box,"只读查询  ·  INQUIRY",0xff007869,v->confirm(false));
+        compat=button(box,"弹出后临时接管 · INQUIRY",0xff96511b,v->confirm(true));
         save=button(box,"导出 TXT 报告",0xff344b66,v->{
             snapshot=current;
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -119,8 +120,9 @@ public final class Main extends Activity {
         scan.setEnabled(!busy);
         UsbDevice d=single();
         query.setEnabled(!busy && d!=null && usb.hasPermission(d) && Probe.match(d)!=null);
+        compat.setEnabled(query.isEnabled() && Build.VERSION.SDK_INT>=24);
         save.setEnabled(!busy && !current.isEmpty());
-        for (Button b:new Button[]{scan,query,save}) b.setAlpha(b.isEnabled()?1f:0.42f);
+        for (Button b:new Button[]{scan,query,compat,save}) b.setAlpha(b.isEnabled()?1f:0.42f);
     }
 
     private void refresh(boolean ask) {
@@ -150,20 +152,22 @@ public final class Main extends Activity {
         } else info.setText("请点击重新识别并授权。");
     }
 
-    private void confirm() {
+    private void confirm(boolean takeover) {
         UsbDevice expected=single();
         if (expected==null || busy) return;
-        new AlertDialog.Builder(this).setTitle("确认连接的是 PA02")
-            .setMessage("只发送一次标准 INQUIRY。请先停止文件读写，查询期间不要拔线。")
-            .setNegativeButton("取消",null).setPositiveButton("开始查询",(dialog,which)->{
+        new AlertDialog.Builder(this).setTitle(takeover?"确认所有 ACTIONS 卷已安全弹出":"确认连接的是 PA02")
+            .setMessage(takeover?
+                "请保持 OTG 连接，确认通知栏中每个 ACTIONS U 盘均已安全弹出，且没有文件操作。若仍被占用，将尝试断开系统存储驱动并查询一次。未弹出可能损坏文件。释放后系统可能重新挂载。无法确认时请取消。":
+                "只发送一次标准 INQUIRY。请先停止文件读写，查询期间不要拔线。")
+            .setNegativeButton("取消",null).setPositiveButton(takeover?"已全部弹出，查询一次":"开始查询",(dialog,which)->{
                 UsbDevice d=single();
-                if (d!=null && expected.equals(d) && usb.hasPermission(d) && !busy) read(d,true);
+                if (d!=null && expected.equals(d) && usb.hasPermission(d) && !busy) read(d,true,takeover);
                 else refresh(false);
             }).show();
     }
 
     private String summary(UsbDevice d) {
-        StringBuilder b=new StringBuilder("PA02 Toolbox 0.1.0  /  未实机验证\n");
+        StringBuilder b=new StringBuilder("PA02 Toolbox 0.1.1  /  未实机验证\n");
         b.append(new Date()).append("  Android API ").append(Build.VERSION.SDK_INT)
             .append("\n10D6:1101  ").append(d.getDeviceName()).append("\n")
             .append(d.getManufacturerName()).append(" / ").append(d.getProductName())
@@ -182,7 +186,9 @@ public final class Main extends Activity {
         return b.toString();
     }
 
-    private void read(UsbDevice d,boolean bulk) {
+    private void read(UsbDevice d,boolean bulk) { read(d,bulk,false); }
+
+    private void read(UsbDevice d,boolean bulk,boolean takeover) {
         busy=true;
         controls();
         int token=++generation;
@@ -199,15 +205,17 @@ public final class Main extends Activity {
                 p=new Probe(d,c);
                 p.identify(d.getManufacturerName()+" "+d.getProductName());
                 p.descriptors();
-                outcome=bulk?p.inquiry():Probe.match(d)!=null?"接口匹配 · 尚未发送 Bulk":"接口不匹配 · 已禁用 Bulk";
+                p.line("mode="+(takeover?"guarded takeover":bulk?"normal inquiry":"descriptors"));
+                outcome=bulk?p.inquiry(this,takeover):Probe.match(d)!=null?"接口匹配 · 尚未发送 Bulk":"接口不匹配 · 已禁用 Bulk";
             } catch (Exception ex) { outcome="通信中止 "+ex; }
             finally { if (c!=null) c.close(); }
             String status=outcome+"\n"+(p==null?"主控未知":p.result());
             String full=header+(p==null?"":p.log.toString())+"\n"+status+"\n";
             runOnUiThread(()->{
                 if (isDestroyed() || generation!=token) return;
-                current=full;
-                report.setText(full);
+                if (bulk || current.isEmpty()) current=full;
+                else current=full+"\n—— 上一次记录 ——\n"+current.split("—— 上一次记录 ——",2)[0];
+                report.setText(current);
                 busy=false;
                 state.setText(d.equals(single())?"10D6:1101  ·  PA02 候选":"连接已变化 · 请重新识别");
                 info.setText(status);
